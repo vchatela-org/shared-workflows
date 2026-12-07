@@ -101,11 +101,11 @@ repository's release notes.
 | `harbor_registry` | Yes | — | Harbor registry host |
 | `harbor_project` | Yes | — | Harbor project name |
 | `harbor_image` | Yes | — | Image name |
-| `runs_on` | No | `arc-runner-set` | Runner label |
+| `runs_on` | No | `arc-builder` | Runner label: the DinD build/publish scale set |
 | `dockerfile` | No | `.` | Docker build context path |
 | `file` | No | *(empty: `<context>/Dockerfile`)* | Dockerfile path from the repository root, for a second image built from the same context (BuildKit also reads `<file>.dockerignore` next to it) |
-| `buildx_driver` | No | `kubernetes` | Buildx driver |
-| `buildx_driver_opts` | No | *(kubernetes defaults)* | Buildx driver options |
+| `buildx_driver` | No | `docker-container` | Buildx driver (runs BuildKit inside the runner pod) |
+| `buildx_driver_opts` | No | *(empty)* | Buildx driver options; the `kubernetes` driver needs `namespace=buildkit`, `replicas=1`, `rootless=true` |
 | `scan_enabled` | No | `true` | Enable vulnerability scan |
 | `scan_timeout_seconds` | No | `300` | Scan wait timeout |
 | `max_critical_vulns` | No | `0` | Fail threshold for critical vulns |
