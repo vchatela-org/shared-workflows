@@ -39,7 +39,11 @@ on:
         description: "Runner label to use"
         required: false
         type: string
-        default: "arc-runner-set"
+        # The DinD `arc-builder` scale set (homelab-gitops
+        # kubernetes/bootstrap/github-arc/builder_runner_values.yaml): build/publish
+        # job pods only, on node2/node4, so the docker-container driver has a Docker
+        # daemon and no BuildKit pod is scheduled on k8s-node5 (backlog #221).
+        default: "arc-builder"
       dockerfile:
         description: "Path to Dockerfile"
         required: false
@@ -54,15 +58,16 @@ on:
         description: "Docker Buildx driver (docker, docker-container, kubernetes)"
         required: false
         type: string
-        default: "kubernetes"
+        # docker-container against the `arc-builder` Daemon: BuildKit runs inside
+        # the runner pod instead of the `kubernetes` driver's unconstrained pods.
+        default: "docker-container"
       buildx_driver_opts:
         description: "Buildx driver options (multiline string)"
         required: false
         type: string
-        default: |
-          namespace=buildkit
-          replicas=1
-          rootless=true
+        # Empty for docker-container. Callers that still select the kubernetes
+        # driver must pass namespace=buildkit, replicas=1, rootless=true.
+        default: ""
       scan_enabled:
         description: "Enable Harbor vulnerability scan"
         required: false
