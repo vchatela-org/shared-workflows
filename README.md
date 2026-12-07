@@ -101,6 +101,49 @@ or `dev`), `created`, `title`, `url`, and `description` and `licenses` when the 
 configure. The source label is what lets Renovate and Dependabot link a Harbor image to its
 repository's release notes.
 
+## Docker Hub rate limits
+
+Docker Hub limits anonymous pulls per source IP (100 manifest requests per 6 hours). Every
+build in the homelab shares one public IP, so a burst resolves base images into `429 Too Many
+Requests` and the release image is never published. BuildKit therefore resolves `docker.io`
+through a **Harbor proxy-cache project**: `python:3.14-alpine` is requested as
+`<harbor_registry>/dockerhub-proxy/library/python:3.14-alpine`, which Harbor serves from its
+cache or fetches once on its own IP. The BuildKit image the driver pulls is fetched from the
+same project (`moby/buildkit:buildx-stable-1` through the driver's `image` option), so a build
+makes no anonymous Docker Hub request at all. The `docker` driver is excluded: it uses the
+Docker daemon's embedded BuildKit, which ignores both settings.
+
+Requirements:
+
+- The project named by `dockerhub_mirror_project` (default `dockerhub-proxy`) must exist on
+  `harbor_registry` as a **public** proxy-cache project with a Docker Hub registry endpoint;
+  otherwise BuildKit's mirror fails and the build cannot resolve base images. Pass
+  `dockerhub_mirror_project: ""` to disable the mirror (e.g. while the project is missing, or
+  to roll back) without editing this workflow.
+- The workflow logs in to Harbor with the caller's robot account, but the mirror is pulled
+  anonymously: the proxy-cache project has to be public.
+
+To (re)create the project on a Harbor instance, as admin:
+
+```bash
+HARBOR=https://harbor.example.com
+# registry endpoint (type docker-hub, anonymous: public images only). Harbor's
+# docker-hub adapter expects the Hub URL, not registry-1.docker.io.
+curl -fsS -u "admin:$HARBOR_ADMIN_PASSWORD" -X POST "$HARBOR/api/v2.0/registries" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"dockerhub","description":"Docker Hub pull-through cache","type":"docker-hub","url":"https://hub.docker.com","insecure":false}'
+REG_ID=$(curl -fsS -u "admin:$HARBOR_ADMIN_PASSWORD" \
+  "$HARBOR/api/v2.0/registries?q=name=dockerhub" | jq -r '.[0].id')
+# public proxy-cache project (metadata values are strings; -1 = no bandwidth limit)
+curl -fsS -u "admin:$HARBOR_ADMIN_PASSWORD" -X POST "$HARBOR/api/v2.0/projects" \
+  -H 'Content-Type: application/json' \
+  -d "{\"project_name\":\"dockerhub-proxy\",\"registry_id\":$REG_ID,\"metadata\":{\"public\":\"true\",\"proxy_speed_kb\":\"-1\"}}"
+```
+
+Check it with `docker manifest inspect harbor.example.com/dockerhub-proxy/library/python:3.15-alpine`
+(and `.../library/node:26-alpine`). Harbor also returns the project with
+`curl -u admin:$HARBOR_ADMIN_PASSWORD $HARBOR/api/v2.0/projects/dockerhub-proxy`.
+
 ## Inputs
 
 | Input | Required | Default | Description |
@@ -115,6 +158,7 @@ repository's release notes.
 | `buildx_driver_opts` | No | *(empty)* | Buildx driver options; the `kubernetes` driver needs `namespace=buildkit`, `replicas=1`, `rootless=true` |
 | `cache` | No | `true` | Reuse BuildKit layers from a registry cache in Harbor, `<image>-buildcache:<ISO week>` (e.g. `ledger-buildcache:2026-w50`). Its own repository, so Harbor's retention never counts it against the release tags; a new tag each week, so the first build of a week starts cold and picks up distro patches. A cache push error never fails the build. Not with the `docker` driver |
 | `scan_runs_on` | No | *(empty: `arc-runner-set` when `runs_on` is `arc-builder`, else `runs_on`)* | Runner label for the scan job, which only calls Harbor's API and so stays off the one-slot builder |
+| `dockerhub_mirror_project` | No | `dockerhub-proxy` | Public Harbor proxy-cache project used as the `docker.io` registry mirror (see below); empty disables the mirror |
 | `scan_enabled` | No | `true` | Enable vulnerability scan |
 | `scan_timeout_seconds` | No | `300` | Scan wait timeout |
 | `max_critical_vulns` | No | `0` | Fail threshold for critical vulns |
