@@ -67,6 +67,13 @@ repo's build without you choosing to take it.
 | `@v1` | Yes — follows the latest `v1.x.y` | **Recommended.** Bugfixes and backwards-compatible features arrive automatically. |
 | `@v1.0.0` | No | You need a fully reproducible build and will bump manually. |
 | `@main` | Yes — every push | Testing an unreleased change only. Not for production. |
+| `@<commit SHA> # v1.x.y` | No | Immutable pin, for repositories that pin every action. Dependabot's `github-actions` ecosystem moves it to the next release's commit and rewrites the comment. |
+
+To pin by SHA, take the commit a release tag points to,
+`git ls-remote https://github.com/vchatela-org/shared-workflows 'refs/tags/v1.x.y^{}'` (release
+tags are annotated: the `^{}` line is the commit, not the tag object), and write
+`uses: vchatela-org/shared-workflows/.github/workflows/<file>.yml@<sha> # v1.x.y`. The comment
+names the exact release tag, not `v1`, so Dependabot can tell which release the pin is.
 
 Releases follow [semantic versioning](https://semver.org/):
 
