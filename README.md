@@ -113,6 +113,8 @@ repository's release notes.
 | `file` | No | *(empty: `<context>/Dockerfile`)* | Dockerfile path from the repository root, for a second image built from the same context (BuildKit also reads `<file>.dockerignore` next to it) |
 | `buildx_driver` | No | `docker-container` | Buildx driver (runs BuildKit inside the runner pod) |
 | `buildx_driver_opts` | No | *(empty)* | Buildx driver options; the `kubernetes` driver needs `namespace=buildkit`, `replicas=1`, `rootless=true` |
+| `cache` | No | `true` | Reuse BuildKit layers from a registry cache in Harbor, `<image>-buildcache:<ISO week>` (e.g. `ledger-buildcache:2026-w50`). Its own repository, so Harbor's retention never counts it against the release tags; a new tag each week, so the first build of a week starts cold and picks up distro patches. A cache push error never fails the build. Not with the `docker` driver |
+| `scan_runs_on` | No | *(empty: `arc-runner-set` when `runs_on` is `arc-builder`, else `runs_on`)* | Runner label for the scan job, which only calls Harbor's API and so stays off the one-slot builder |
 | `scan_enabled` | No | `true` | Enable vulnerability scan |
 | `scan_timeout_seconds` | No | `300` | Scan wait timeout |
 | `max_critical_vulns` | No | `0` | Fail threshold for critical vulns |
@@ -132,6 +134,7 @@ repository's release notes.
 | `image_digest` | Image digest from the build |
 | `image_tag` | Tag applied to the image |
 | `full_image_ref` | Full `registry/project/image:tag` reference |
+| `cache_ref` | This week's build cache reference (empty when the cache is off); another build of the same Dockerfile, e.g. a GHCR publish, can read it with `cache-from: type=registry,ref=<cache_ref>` |
 | `scan_status` | Vulnerability scan status |
 | `scan_critical` | Number of critical vulnerabilities |
 | `scan_high` | Number of high vulnerabilities |

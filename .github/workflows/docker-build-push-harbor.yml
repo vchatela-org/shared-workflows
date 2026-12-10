@@ -68,6 +68,21 @@ on:
         # Empty for docker-container. Callers that still select the kubernetes
         # driver must pass namespace=buildkit, replicas=1, rootless=true.
         default: ""
+      cache:
+        description: "Reuse BuildKit layers from a weekly registry cache in Harbor (<image>-buildcache:<ISO week>)"
+        required: false
+        type: boolean
+        # Each builder pod starts empty, so without a cache every build re-runs every
+        # layer (npm ci, pip install, apk upgrade...) even for a one-line change.
+        default: true
+      scan_runs_on:
+        description: "Runner label for the scan job (empty: arc-runner-set when runs_on is arc-builder, else runs_on)"
+        required: false
+        type: string
+        # The scan job only calls Harbor's API, so it must not hold the single-slot
+        # `arc-builder` (maxRunners 1): on 2026-12-10 the ledger v0.40.5 scan waited
+        # 8 min there behind a GHCR build for a 19-second job.
+        default: ""
       scan_enabled:
         description: "Enable Harbor vulnerability scan"
         required: false
@@ -107,6 +122,9 @@ on:
       full_image_ref:
         description: "Full image reference (registry/project/image:tag)"
         value: ${{ jobs.build-and-push.outputs.full-image-ref }}
+      cache_ref:
+        description: "This week's registry build cache (registry/project/image-buildcache:YYYY-wWW), empty when the cache is off; another build of the same Dockerfile can pass it as cache-from"
+        value: ${{ jobs.build-and-push.outputs.cache-ref }}
       scan_status:
         description: "Vulnerability scan status"
         value: ${{ jobs.vulnerability-scan.outputs.scan-status }}
@@ -128,6 +146,7 @@ jobs:
       image-tags: ${{ steps.determine-tags.outputs.tags }}
       scan-tag: ${{ steps.determine-tags.outputs.scan_tag }}
       full-image-ref: ${{ steps.determine-tags.outputs.full_image_ref }}
+      cache-ref: ${{ steps.cache.outputs.ref }}
 
     steps:
       - name: Checkout code
@@ -182,6 +201,26 @@ jobs:
             echo 'EOF_LABELS'
           } >> "$GITHUB_OUTPUT"
 
+      # The registry build cache, in a repository of its own (<image>-buildcache) so
+      # Harbor's retention (latestPushedK=3 per repository) never counts it against the
+      # release tags. One tag per ISO week: the first build of a week starts cold, which
+      # bounds how stale cached layers such as `RUN apk upgrade` can get (distro patches
+      # land within a week, or at once with a base image bump). The `docker` driver
+      # cannot export a registry cache, so it builds without one.
+      - name: Build cache reference
+        id: cache
+        if: ${{ inputs.cache && inputs.buildx_driver != 'docker' }}
+        run: |
+          REF="${{ inputs.harbor_registry }}/${{ inputs.harbor_project }}/${{ inputs.harbor_image }}-buildcache:$(date -u +%G-w%V)"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+          {
+            echo "from=type=registry,ref=${REF}"
+            # ignore-error: a cache push problem never fails a release.
+            # image-manifest: stored as an image manifest, which Harbor accepts.
+            echo "to=type=registry,ref=${REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"
+          } >> "$GITHUB_OUTPUT"
+          echo "Build cache: ${REF}"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -205,6 +244,9 @@ jobs:
           push: true
           tags: ${{ steps.determine-tags.outputs.tags }}
           labels: ${{ steps.labels.outputs.labels }}
+          # Both empty when the cache is off.
+          cache-from: ${{ steps.cache.outputs.from }}
+          cache-to: ${{ steps.cache.outputs.to }}
 
       - name: Verify image exists in Harbor
         run: |
@@ -233,7 +275,9 @@ jobs:
 
   vulnerability-scan:
     if: ${{ inputs.scan_enabled }}
-    runs-on: ${{ inputs.runs_on }}
+    # Off the builder: see the scan_runs_on input. A caller on another runner (e.g.
+    # ubuntu-latest) keeps scanning there.
+    runs-on: ${{ inputs.scan_runs_on || (inputs.runs_on == 'arc-builder' && 'arc-runner-set' || inputs.runs_on) }}
     needs: build-and-push
     outputs:
       scan-status: ${{ steps.scan_results.outputs.scan_status }}
