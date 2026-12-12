@@ -83,6 +83,15 @@ on:
         # `arc-builder` (maxRunners 1): on 2026-12-10 the ledger v0.40.5 scan waited
         # 8 min there behind a GHCR build for a 19-second job.
         default: ""
+      dockerhub_mirror_project:
+        description: >-
+          Harbor proxy-cache project (public) used as the docker.io registry
+          mirror, e.g. "dockerhub-proxy" on harbor_registry. Base images then
+          resolve through Harbor instead of the CI IP's anonymous Docker Hub
+          quota. Empty string disables the mirror.
+        required: false
+        type: string
+        default: "dockerhub-proxy"
       scan_enabled:
         description: "Enable Harbor vulnerability scan"
         required: false
@@ -221,11 +230,53 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Build cache: ${REF}"
 
+      # Docker Hub's anonymous pull limit is per source IP (100 manifest requests per
+      # 6 hours), and every build in this homelab shares one public IP, so a burst of
+      # base-image resolutions fails with "429 Too Many Requests". Point BuildKit's
+      # docker.io registry at the Harbor proxy-cache project instead: an anonymous pull
+      # of `python:3.14-alpine` becomes `<harbor>/<project>/library/python:3.14-alpine`,
+      # which Harbor answers from its cache (or fetches once from Docker Hub on its own
+      # IP). The BuildKit image itself (pulled by the Docker daemon before buildkitd
+      # starts) comes from the same project through the driver's `image` opt, so the
+      # build makes no anonymous Docker Hub request at all.
+      #
+      # The project must exist and be public (backlog #254). Empty the
+      # dockerhub_mirror_project input to disable the mirror without a code change.
+      # The `docker` driver is skipped: it runs the daemon's embedded BuildKit, which
+      # ignores both inputs.
+      - name: BuildKit Docker Hub mirror
+        id: buildkit-mirror
+        if: ${{ inputs.dockerhub_mirror_project != '' && inputs.buildx_driver != 'docker' }}
+        env:
+          HARBOR_REGISTRY: ${{ inputs.harbor_registry }}
+          PROXY_PROJECT: ${{ inputs.dockerhub_mirror_project }}
+          DRIVER_OPTS: ${{ inputs.buildx_driver_opts }}
+        run: |
+          set -euo pipefail
+          harbor="${HARBOR_REGISTRY#https://}"
+          harbor="${harbor#http://}"
+          harbor="${harbor%/}"
+          mirror="${harbor}/${PROXY_PROJECT}"
+          {
+            echo 'config<<EOF_BUILDKITD'
+            echo '[registry."docker.io"]'
+            echo "  mirrors = [\"${mirror}\"]"
+            echo 'EOF_BUILDKITD'
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo 'driver_opts<<EOF_DRIVER_OPTS'
+            printf '%s\n' "$DRIVER_OPTS" | sed '/^[[:space:]]*$/d'
+            echo "image=${mirror}/moby/buildkit:buildx-stable-1"
+            echo 'EOF_DRIVER_OPTS'
+          } >> "$GITHUB_OUTPUT"
+          echo "Docker Hub pulls resolve through ${mirror}"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: ${{ inputs.buildx_driver }}
-          driver-opts: ${{ inputs.buildx_driver_opts }}
+          driver-opts: ${{ steps.buildkit-mirror.outputs.driver_opts || inputs.buildx_driver_opts }}
+          buildkitd-config-inline: ${{ steps.buildkit-mirror.outputs.config }}
 
       - name: Log in to Harbor
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
